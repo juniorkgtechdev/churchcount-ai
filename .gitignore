@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Builds
+dist/
+.next/
+out/
+build/
+coverage/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+
+# AI models / weights / temp videos
+apps/ai-engine/weights/*.pt
+apps/ai-engine/weights/*.onnx
+apps/ai-engine/tmp/
+
+# Flutter
+apps/mobile/.dart_tool/
+apps/mobile/.packages
+apps/mobile/build/
+apps/mobile/android/.gradle/
+apps/mobile/ios/Pods/

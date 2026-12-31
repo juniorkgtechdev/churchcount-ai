@@ -1,0 +1,802 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserStatus {
+  ACTIVE
+  BLOCKED
+  INACTIVE
+}
+
+enum CameraProtocol {
+  RTSP
+  RTSPS
+  ONVIF
+  HTTP_MJPEG
+}
+
+enum CameraStatus {
+  ONLINE
+  OFFLINE
+  DEGRADED
+  MAINTENANCE
+  DISABLED
+}
+
+enum ServiceSessionStatus {
+  SCHEDULED
+  AWAITING_OPEN
+  IN_PROGRESS
+  CLOSED
+  CANCELLED
+}
+
+enum CountCategory {
+  ADULT
+  CHILD
+  STAFF
+  MUSICIAN
+}
+
+enum DetectionDirection {
+  IN
+  OUT
+}
+
+enum ClassificationSource {
+  ANONYMOUS_AI
+  BIOMETRIC_AND_SCHEDULE
+  MANUAL_CHECKIN_AND_SCHEDULE
+  REGISTERED_UNSCHEDULED_AS_VISITOR
+  MANUAL_CORRECTION
+}
+
+enum PersonType {
+  STAFF
+  MUSICIAN
+}
+
+enum TeamAttendanceStatus {
+  SCHEDULED
+  CONFIRMED
+  DECLINED
+  VALIDATED_BY_AI
+  ABSENT
+  SUBSTITUTED
+}
+
+enum ScheduleAssignmentStatus {
+  INVITED
+  CONFIRMED
+  DECLINED
+  SUBSTITUTED
+  CANCELLED
+}
+
+enum MemberStatus {
+  ACTIVE
+  INACTIVE
+  ON_LEAVE
+}
+
+enum ConsentStatus {
+  GRANTED
+  REVOKED
+  EXPIRED
+}
+
+enum LegalBasis {
+  CONSENT
+  LEGITIMATE_INTEREST
+  CONTRACT_EXECUTION
+  LEGAL_OBLIGATION
+}
+
+enum EquipmentType {
+  CAMERA
+  NVR
+  DVR
+  SERVER
+  NETWORK_SWITCH
+  ROUTER
+  UPS
+  OTHER
+}
+
+enum MaintenanceType {
+  PREVENTIVE
+  CORRECTIVE
+  CALIBRATION
+  FIRMWARE_UPDATE
+  INSPECTION
+}
+
+enum MaintenanceStatus {
+  OPEN
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+// ============================================================================
+// MULTI-TENANT & AUTH / RBAC
+// ============================================================================
+
+model Church {
+  id                  String   @id @default(uuid())
+  name                String
+  slug                String   @unique
+  document            String?  // CNPJ or tax ID
+  timezone            String   @default("America/Sao_Paulo")
+  estimatedMembers    Int      @default(3000) @map("estimated_members")
+  address             String?
+  city                String?
+  state               String?
+  country             String   @default("BR")
+  reidMatchThreshold  Float    @default(0.78) @map("reid_match_threshold")
+  bioMatchThreshold   Float    @default(0.82) @map("bio_match_threshold")
+  tempDataRetentionH  Int      @default(24) @map("temp_data_retention_hours")
+  biometricEnabled    Boolean  @default(false) @map("biometric_enabled")
+  isActive            Boolean  @default(true) @map("is_active")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  users               User[]
+  roles               Role[]
+  auditLogs           AuditLog[]
+  entrances           Entrance[]
+  cameras             Camera[]
+  cameraHealthLogs    CameraHealthLog[]
+  services            Service[]
+  serviceSchedules    ServiceSchedule[]
+  serviceSessions     ServiceSession[]
+  countEvents         CountEvent[]
+  detections          Detection[]
+  staffMembers        StaffMember[]
+  musicians           Musician[]
+  instruments         Instrument[]
+  musicianSchedules   MusicianSchedule[]
+  staffSchedules      StaffSchedule[]
+  teamAttendances     TeamAttendance[]
+  biometricTemplates  BiometricTemplate[]
+  personPhotos        PersonPhoto[]
+  privacyConsents     PrivacyConsent[]
+  maintenanceRecords  MaintenanceRecord[]
+
+  @@map("churches")
+}
+
+model User {
+  id               String      @id @default(uuid())
+  churchId         String?     @map("church_id") // null only for global Super Admin if desired
+  email            String      @unique
+  passwordHash     String      @map("password_hash")
+  fullName         String      @map("full_name")
+  phone            String?
+  status           UserStatus  @default(ACTIVE)
+  failedLoginCount Int         @default(0) @map("failed_login_count")
+  lockedUntil      DateTime?   @map("locked_until")
+  lastLoginAt      DateTime?   @map("last_login_at")
+  createdAt        DateTime    @default(now()) @map("created_at")
+  updatedAt        DateTime    @updatedAt @map("updated_at")
+
+  church              Church?              @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  userRoles           UserRole[]
+  sessions            UserSession[]
+  passwordResetTokens PasswordResetToken[]
+  auditLogs           AuditLog[]
+  maintenanceRecords  MaintenanceRecord[]  @relation("MaintenanceTechnician")
+  musicianProfile     Musician?
+  staffProfile        StaffMember?
+
+  @@index([churchId, status])
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  churchId    String?  @map("church_id") // null for global system roles
+  code        String
+  name        String
+  description String?
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  church          Church?          @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+
+  @@unique([churchId, code])
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  code        String   @unique // e.g., "counting:read", "cameras:write"
+  module      String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id")
+  permissionId String @map("permission_id")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  userId     String   @map("user_id")
+  roleId     String   @map("role_id")
+  assignedAt DateTime @default(now()) @map("assigned_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+model UserSession {
+  id               String    @id @default(uuid())
+  userId           String    @map("user_id")
+  refreshTokenHash String    @unique @map("refresh_token_hash")
+  userAgent        String?   @map("user_agent")
+  ipAddress        String?   @map("ip_address")
+  expiresAt        DateTime  @map("expires_at")
+  revokedAt        DateTime? @map("revoked_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@map("user_sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  churchId   String?  @map("church_id")
+  userId     String?  @map("user_id")
+  action     String   // e.g., "AUTH_LOGIN", "COUNT_MANUAL_OVERRIDE", "BIOMETRIC_REVOKED"
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  metadata   Json?
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  church Church? @relation(fields: [churchId], references: [id], onDelete: SetNull)
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([churchId, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// ENTRANCES & CAMERAS
+// ============================================================================
+
+model Entrance {
+  id          String   @id @default(uuid())
+  churchId    String   @map("church_id")
+  name        String
+  code        String
+  description String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  church          Church                   @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  cameras         Camera[]
+  sessionLinks    ServiceSessionEntrance[]
+  countEvents     CountEvent[]
+  detections      Detection[]
+
+  @@unique([churchId, code])
+  @@map("entrances")
+}
+
+model Camera {
+  id                 String         @id @default(uuid())
+  churchId           String         @map("church_id")
+  entranceId         String         @map("entrance_id")
+  name               String
+  host               String
+  port               Int            @default(554)
+  protocol           CameraProtocol @default(RTSP)
+  rtspUrlEncrypted   String         @map("rtsp_url_encrypted") // AES-256-GCM; never plaintext
+  status             CameraStatus   @default(OFFLINE)
+  resolution         String?        // e.g., "1920x1080"
+  fps                Int?           @default(15)
+  lastConnectionAt   DateTime?      @map("last_connection_at")
+  detectionZones     Json?          @map("detection_zones") // ROI polygons
+  virtualLines       Json?          @map("virtual_lines")   // [{id, name, p1:[x,y], p2:[x,y], inVector:[dx,dy]}]
+  childHeightRatio   Float          @default(0.68) @map("child_height_ratio")
+  isActive           Boolean        @default(true) @map("is_active")
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+
+  church             Church                @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  entrance           Entrance              @relation(fields: [entranceId], references: [id], onDelete: Restrict)
+  healthLogs         CameraHealthLog[]
+  sessionLinks       ServiceSessionCamera[]
+  detections         Detection[]
+  countEvents        CountEvent[]
+  maintenanceRecords MaintenanceRecord[]
+
+  @@index([churchId, status])
+  @@index([entranceId])
+  @@map("cameras")
+}
+
+model CameraHealthLog {
+  id           String       @id @default(uuid())
+  churchId     String       @map("church_id")
+  cameraId     String       @map("camera_id")
+  status       CameraStatus
+  latencyMs    Int?         @map("latency_ms")
+  measuredFps  Float?       @map("measured_fps")
+  errorMessage String?      @map("error_message")
+  recordedAt   DateTime     @default(now()) @map("recorded_at")
+
+  church Church @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  camera Camera @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+
+  @@index([cameraId, recordedAt])
+  @@index([churchId, recordedAt])
+  @@map("camera_health_logs")
+}
+
+// ============================================================================
+// SERVICES, SCHEDULES & SESSIONS
+// ============================================================================
+
+model Service {
+  id          String   @id @default(uuid())
+  churchId    String   @map("church_id")
+  name        String
+  description String?
+  isSpecial   Boolean  @default(false) @map("is_special")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  church    Church            @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  schedules ServiceSchedule[]
+  sessions  ServiceSession[]
+
+  @@index([churchId, isActive])
+  @@map("services")
+}
+
+model ServiceSchedule {
+  id                 String   @id @default(uuid())
+  churchId           String   @map("church_id")
+  serviceId          String   @map("service_id")
+  dayOfWeek          Int      @map("day_of_week") // 0 = Sunday .. 6 = Saturday
+  startTime          String   @map("start_time")  // "08:30"
+  endTime            String   @map("end_time")    // "10:30"
+  countOpenBeforeMin Int      @default(45) @map("count_open_before_min")
+  countCloseAfterMin Int      @default(30) @map("count_close_after_min")
+  isRecurring        Boolean  @default(true) @map("is_recurring")
+  isActive           Boolean  @default(true) @map("is_active")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  church   Church           @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  service  Service          @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  sessions ServiceSession[]
+
+  @@index([churchId, dayOfWeek, isActive])
+  @@map("service_schedules")
+}
+
+model ServiceSession {
+  id                   String               @id @default(uuid())
+  churchId             String               @map("church_id")
+  serviceId            String               @map("service_id")
+  scheduleId           String?              @map("schedule_id")
+  title                String
+  serviceDate          DateTime             @map("service_date") @db.Date
+  scheduledStartAt     DateTime             @map("scheduled_start_at")
+  scheduledEndAt       DateTime             @map("scheduled_end_at")
+  countWindowStartAt   DateTime             @map("count_window_start_at")
+  countWindowEndAt     DateTime             @map("count_window_end_at")
+  actualOpenedAt       DateTime?            @map("actual_opened_at")
+  actualClosedAt       DateTime?            @map("actual_closed_at")
+  status               ServiceSessionStatus @default(SCHEDULED)
+  manualOverride       Boolean              @default(false) @map("manual_override")
+  notes                String?
+  // Denormalized counters updated atomically inside count transaction for fast dashboards
+  totalCount           Int                  @default(0) @map("total_count")
+  adultCount           Int                  @default(0) @map("adult_count")
+  childCount           Int                  @default(0) @map("child_count")
+  staffCount           Int                  @default(0) @map("staff_count")
+  musicianCount        Int                  @default(0) @map("musician_count")
+  createdAt            DateTime             @default(now()) @map("created_at")
+  updatedAt            DateTime             @updatedAt @map("updated_at")
+
+  church             Church                   @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  service            Service                  @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  schedule           ServiceSchedule?         @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+  entrances          ServiceSessionEntrance[]
+  cameras            ServiceSessionCamera[]
+  countEvents        CountEvent[]
+  detections         Detection[]
+  staffSchedules     StaffSchedule[]
+  musicianSchedules  MusicianSchedule[]
+  teamAttendances    TeamAttendance[]
+
+  @@index([churchId, serviceDate])
+  @@index([churchId, status])
+  @@index([status, countWindowStartAt, countWindowEndAt])
+  @@map("service_sessions")
+}
+
+model ServiceSessionEntrance {
+  serviceSessionId String @map("service_session_id")
+  entranceId       String @map("entrance_id")
+
+  serviceSession ServiceSession @relation(fields: [serviceSessionId], references: [id], onDelete: Cascade)
+  entrance       Entrance       @relation(fields: [entranceId], references: [id], onDelete: Cascade)
+
+  @@id([serviceSessionId, entranceId])
+  @@map("service_session_entrances")
+}
+
+model ServiceSessionCamera {
+  serviceSessionId String @map("service_session_id")
+  cameraId         String @map("camera_id")
+
+  serviceSession ServiceSession @relation(fields: [serviceSessionId], references: [id], onDelete: Cascade)
+  camera         Camera         @relation(fields: [cameraId], references: [id], onDelete: Cascade)
+
+  @@id([serviceSessionId, cameraId])
+  @@map("service_session_cameras")
+}
+
+// ============================================================================
+// COUNTING & DEDUPLICATION (LGPD-COMPLIANT: ZERO VISITOR PHOTOS/BIOMETRICS)
+// ============================================================================
+
+model Detection {
+  id                  String             @id @default(uuid())
+  churchId            String             @map("church_id")
+  serviceSessionId    String             @map("service_session_id")
+  entranceId          String             @map("entrance_id")
+  cameraId            String             @map("camera_id")
+  externalEventId     String             @map("external_event_id")
+  trackerId           String             @map("tracker_id") // ByteTrack local track ID
+  reidClusterId       String             @map("reid_cluster_id") // Ephemeral session cluster key (no raw embedding persisted)
+  direction           DetectionDirection
+  visualCategoryHint  CountCategory      @map("visual_category_hint") // ADULT or CHILD from visual height estimate
+  visualConfidence    Float              @map("visual_confidence")
+  matchedPersonType   PersonType?        @map("matched_person_type")
+  matchedPersonId     String?            @map("matched_person_id")
+  matchConfidence     Float?             @map("match_confidence")
+  deduplicated        Boolean            @default(false)
+  detectedAt          DateTime           @map("detected_at")
+  createdAt           DateTime           @default(now()) @map("created_at")
+
+  church         Church         @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  serviceSession ServiceSession @relation(fields: [serviceSessionId], references: [id], onDelete: Cascade)
+  entrance       Entrance       @relation(fields: [entranceId], references: [id], onDelete: Restrict)
+  camera         Camera         @relation(fields: [cameraId], references: [id], onDelete: Restrict)
+
+  @@unique([churchId, externalEventId])
+  @@index([serviceSessionId, detectedAt])
+  @@index([serviceSessionId, reidClusterId])
+  @@map("detections")
+}
+
+model CountEvent {
+  id                   String               @id @default(uuid())
+  churchId             String               @map("church_id")
+  serviceSessionId     String               @map("service_session_id")
+  entranceId           String               @map("entrance_id")
+  cameraId             String?              @map("camera_id")
+  // Concurrency-safe deduplication key per session:
+  // e.g. "staff:<uuid>", "musician:<uuid>", or "anon:<reidClusterId>"
+  passageIdentityKey   String               @map("passage_identity_key")
+  idempotencyKey       String               @unique @map("idempotency_key")
+  category             CountCategory
+  classificationSource ClassificationSource @map("classification_source")
+  confidence           Float                @default(1.0)
+  // Populated ONLY when classified as STAFF or MUSICIAN for the current session
+  staffMemberId        String?              @map("staff_member_id")
+  musicianId           String?              @map("musician_id")
+  countedAt            DateTime             @default(now()) @map("counted_at")
+  createdAt            DateTime             @default(now()) @map("created_at")
+
+  church         Church         @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  serviceSession ServiceSession @relation(fields: [serviceSessionId], references: [id], onDelete: Cascade)
+  entrance       Entrance       @relation(fields: [entranceId], references: [id], onDelete: Restrict)
+  camera         Camera?        @relation(fields: [cameraId], references: [id], onDelete: SetNull)
+  staffMember    StaffMember?   @relation(fields: [staffMemberId], references: [id], onDelete: SetNull)
+  musician       Musician?      @relation(fields: [musicianId], references: [id], onDelete: SetNull)
+
+  // CORE INVARIANT: The same person/identity can NEVER be counted twice in the same service session
+  @@unique([serviceSessionId, passageIdentityKey])
+  @@index([churchId, serviceSessionId, category])
+  @@index([churchId, countedAt])
+  @@map("count_events")
+}
+
+// ============================================================================
+// STAFF MODULE (INDEPENDENT)
+// ============================================================================
+
+model StaffMember {
+  id                  String       @id @default(uuid())
+  churchId            String       @map("church_id")
+  userId              String?      @unique @map("user_id")
+  fullName            String       @map("full_name")
+  email               String?
+  phone               String?
+  department          String       // Setor (Recepção, Segurança, Mídia, Kids, etc.)
+  roleTitle           String       @map("role_title") // Função
+  teamName            String?      @map("team_name")  // Equipe
+  status              MemberStatus @default(ACTIVE)
+  biometricAuthorized Boolean      @default(false) @map("biometric_authorized")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
+
+  church      Church          @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  user        User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  schedules   StaffSchedule[]
+  countEvents CountEvent[]
+
+  @@index([churchId, status])
+  @@map("staff_members")
+}
+
+model StaffSchedule {
+  id               String                   @id @default(uuid())
+  churchId         String                   @map("church_id")
+  serviceSessionId String                   @map("service_session_id")
+  staffMemberId    String                   @map("staff_member_id")
+  assignedRole     String?                  @map("assigned_role")
+  status           ScheduleAssignmentStatus @default(INVITED)
+  confirmedAt      DateTime?                @map("confirmed_at")
+  notes            String?
+  createdAt        DateTime                 @default(now()) @map("created_at")
+  updatedAt        DateTime                 @updatedAt @map("updated_at")
+
+  church         Church         @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  serviceSession ServiceSession @relation(fields: [serviceSessionId], references: [id], onDelete: Cascade)
+  staffMember    StaffMember    @relation(fields: [staffMemberId], references: [id], onDelete: Cascade)
+
+  @@unique([serviceSessionId, staffMemberId])
+  @@index([churchId, serviceSessionId, status])
+  @@map("staff_schedules")
+}
+
+// ============================================================================
+// MUSICIANS MODULE (COMPLETELY INDEPENDENT FROM COUNTING)
+// ============================================================================
+
+model Instrument {
+  id        String   @id @default(uuid())
+  churchId  String   @map("church_id")
+  name      String
+  code      String
+  category  String?  // Keys, Strings, Percussion, Vocals, Leadership
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  church              Church               @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  musicianInstruments MusicianInstrument[]
+  musicianSchedules   MusicianSchedule[]
+
+  @@unique([churchId, code])
+  @@map("instruments")
+}
+
+model Musician {
+  id                  String       @id @default(uuid())
+  churchId            String       @map("church_id")
+  userId              String?      @unique @map("user_id")
+  fullName            String       @map("full_name")
+  email               String?
+  phone               String?
+  specialties         String[]     @default([])
+  worshipTeam         String?      @map("worship_team")
+  availabilityNotes   String?      @map("availability_notes")
+  status              MemberStatus @default(ACTIVE)
+  biometricAuthorized Boolean      @default(false) @map("biometric_authorized")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
+
+  church      Church               @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  user        User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  instruments MusicianInstrument[]
+  schedules   MusicianSchedule[]
+  countEvents CountEvent[]
+
+  @@index([churchId, status])
+  @@map("musicians")
+}
+
+model MusicianInstrument {
+  id           String  @id @default(uuid())
+  musicianId   String  @map("musician_id")
+  instrumentId String  @map("instrument_id")
+  isPrimary    Boolean @default(false) @map("is_primary")
+
+  musician   Musician   @relation(fields: [musicianId], references: [id], onDelete: Cascade)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+
+  @@unique([musicianId, instrumentId])
+  @@map("musician_instruments")
+}
+
+model MusicianSchedule {
+  id                   String                   @id @default(uuid())
+  churchId             String                   @map("church_id")
+  serviceSessionId     String                   @map("service_session_id")
+  musicianId           String                   @map("musician_id")
+  instrumentId         String?                  @map("instrument_id")
+  isWorshipLeader      Boolean                  @default(false) @map("is_worship_leader")
+  status               ScheduleAssignmentStatus @default(INVITED)
+  confirmedAt          DateTime?                @map("confirmed_at")
+  declinedReason       String?                  @map("declined_reason")
+  substitutedById      String?                  @map("substituted_by_id")
+  notes                String?
+  createdAt            DateTime                 @default(now()) @map("created_at")
+  updatedAt            DateTime                 @updatedAt @map("updated_at")
+
+  church         Church         @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  serviceSession ServiceSession @relation(fields: [serviceSessionId], references: [id], onDelete: Cascade)
+  musician       Musician       @relation(fields: [musicianId], references: [id], onDelete: Cascade)
+  instrument     Instrument?    @relation(fields: [instrumentId], references: [id], onDelete: SetNull)
+
+  @@unique([serviceSessionId, musicianId])
+  @@index([churchId, serviceSessionId, status])
+  @@map("musician_schedules")
+}
+
+model TeamAttendance {
+  id               String               @id @default(uuid())
+  churchId         String               @map("church_id")
+  serviceSessionId String               @map("service_session_id")
+  personType       PersonType           @map("person_type")
+  personId         String               @map("person_id")
+  status           TeamAttendanceStatus @default(SCHEDULED)
+  checkedInAt      DateTime?            @map("checked_in_at")
+  validatedBy      String?              @map("validated_by") // "AI", "MANUAL_CHECKIN", "APP_CONFIRM"
+  notes            String?
+  createdAt        DateTime             @default(now()) @map("created_at")
+  updatedAt        DateTime             @updatedAt @map("updated_at")
+
+  church         Church         @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  serviceSession ServiceSession @relation(fields: [serviceSessionId], references: [id], onDelete: Cascade)
+
+  @@unique([serviceSessionId, personType, personId])
+  @@index([churchId, serviceSessionId, personType])
+  @@map("team_attendance")
+}
+
+// ============================================================================
+// BIOMETRICS, PHOTOS & LGPD CONSENTS (SEGREGATED FROM OPERATIONAL DATA)
+// ============================================================================
+
+model PrivacyConsent {
+  id          String        @id @default(uuid())
+  churchId    String        @map("church_id")
+  personType  PersonType    @map("person_type")
+  personId    String        @map("person_id")
+  purpose     String        // e.g., "IDENTIFICACAO_ESCALA_CULTO"
+  legalBasis  LegalBasis    @map("legal_basis")
+  status      ConsentStatus @default(GRANTED)
+  version     String        @default("1.0")
+  grantedAt   DateTime      @default(now()) @map("granted_at")
+  expiresAt   DateTime?     @map("expires_at")
+  revokedAt   DateTime?     @map("revoked_at")
+  evidenceRef String?       @map("evidence_ref")
+
+  church             Church              @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  biometricTemplates BiometricTemplate[]
+  personPhotos       PersonPhoto[]
+
+  @@index([churchId, personType, personId, status])
+  @@map("privacy_consents")
+}
+
+model BiometricTemplate {
+  id                String     @id @default(uuid())
+  churchId          String     @map("church_id")
+  personType        PersonType @map("person_type")
+  personId          String     @map("person_id")
+  consentId         String     @map("consent_id")
+  modelVersion      String     @map("model_version")
+  // Encrypted float32 embedding (AES-256-GCM) — NEVER linked to visitors
+  encryptedTemplate String     @map("encrypted_template")
+  isActive          Boolean    @default(true) @map("is_active")
+  revokedAt         DateTime?  @map("revoked_at")
+  createdAt         DateTime   @default(now()) @map("created_at")
+
+  church  Church         @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  consent PrivacyConsent @relation(fields: [consentId], references: [id], onDelete: Restrict)
+
+  @@index([churchId, personType, personId, isActive])
+  @@map("biometric_templates")
+}
+
+model PersonPhoto {
+  id          String     @id @default(uuid())
+  churchId    String     @map("church_id")
+  personType  PersonType @map("person_type")
+  personId    String     @map("person_id")
+  consentId   String?    @map("consent_id")
+  storageKey  String     @map("storage_key") // Encrypted object storage path — staff/musicians ONLY
+  mimeType    String     @map("mime_type")
+  isPrimary   Boolean    @default(true) @map("is_primary")
+  createdAt   DateTime   @default(now()) @map("created_at")
+
+  church  Church          @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  consent PrivacyConsent? @relation(fields: [consentId], references: [id], onDelete: SetNull)
+
+  @@index([churchId, personType, personId])
+  @@map("person_photos")
+}
+
+// ============================================================================
+// MAINTENANCE & INFRASTRUCTURE
+// ============================================================================
+
+model MaintenanceRecord {
+  id                  String            @id @default(uuid())
+  churchId            String            @map("church_id")
+  cameraId            String?           @map("camera_id")
+  equipmentType       EquipmentType     @map("equipment_type")
+  equipmentName       String            @map("equipment_name")
+  maintenanceType     MaintenanceType   @map("maintenance_type")
+  status              MaintenanceStatus @default(OPEN)
+  technicianUserId    String?           @map("technician_user_id")
+  issueDescription    String            @map("issue_description")
+  serviceDescription  String?           @map("service_description")
+  performedAt         DateTime?         @map("performed_at")
+  nextPreventiveAt    DateTime?         @map("next_preventive_at")
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+
+  church     Church  @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  camera     Camera? @relation(fields: [cameraId], references: [id], onDelete: SetNull)
+  technician User?   @relation("MaintenanceTechnician", fields: [technicianUserId], references: [id], onDelete: SetNull)
+
+  @@index([churchId, status])
+  @@index([churchId, nextPreventiveAt])
+  @@map("maintenance_records")
+}
